@@ -6,6 +6,69 @@ No proxy. No code changes. No change to how developers use Cursor. This integrat
 
 ---
 
+## ROI hooks (no install)
+
+For Coralogix AI Center Code Agents ROI. This replaces the Python hook package below for ROI: nothing to install on developer machines, no Python, no pip packages.
+
+A single script, `hooks/cursor-roi.sh` (macOS/Linux) or `hooks/cursor-roi.ps1` (Windows), handles four Cursor hook events. Each event sends one OTLP/JSON span to `<endpoint>/v1/traces`, and AI Center uses it to link each Cursor conversation to the git branches it works on:
+
+| Cursor event | Span | Repository and branch of |
+|---|---|---|
+| `sessionStart` | `agent_hook.SessionStart` | the project root |
+| `beforeSubmitPrompt` | `agent_hook.UserPromptSubmit` | the project root |
+| `afterFileEdit` | `agent_hook.PostToolUse` (`tool_name=Edit`) | the edited file's folder |
+| `sessionEnd` | `agent_hook.SessionEnd` | the project root |
+
+The span holds the conversation id, the user email, the origin URL (credentials stripped), `owner/repo`, and the current branch. It never holds prompt text, code, or file paths. The script needs only `sh`, `git` and `curl` (built-in PowerShell 5.1 on Windows), always prints `{}` and exits 0, and runs git and the POST in the background, so it never blocks the agent. Without git, or outside a repository, the span is sent without the repository fields.
+
+You need your Coralogix OTLP endpoint (for example `https://ingress.eu2.coralogix.com:443`, see the [region table](#otlp-ingress-by-region)) and a Send-Your-Data API key. Use one delivery path per machine: the dashboard, MDM, or the legacy package. Two of them send duplicate spans.
+
+### Cursor Enterprise: team hooks in the dashboard
+
+1. Copy the body of [`hooks/cursor-roi.sh`](hooks/cursor-roi.sh) and set the two values at the top: `CX_ENDPOINT="https://ingress.<region>.coralogix.com:443"` and `CX_API_KEY="<send-your-data-key>"`. Optionally set `CX_APPLICATION_NAME` and `CX_SUBSYSTEM_NAME`. Do the same with [`hooks/cursor-roi.ps1`](hooks/cursor-roi.ps1) (`$CX_ENDPOINT = '...'`, `$CX_API_KEY = '...'`) if you have Windows users.
+2. In the Cursor dashboard, open **Rules, Commands, Hooks > Hooks**.
+3. Add one hook entry per event and operating system, pasting the filled script body each time:
+
+   | Event | macOS and Linux | Windows |
+   |---|---|---|
+   | `sessionStart` | `cursor-roi.sh` body | `cursor-roi.ps1` body |
+   | `beforeSubmitPrompt` | `cursor-roi.sh` body | `cursor-roi.ps1` body |
+   | `afterFileEdit` | `cursor-roi.sh` body | `cursor-roi.ps1` body |
+   | `sessionEnd` | `cursor-roi.sh` body | `cursor-roi.ps1` body |
+
+4. Save. Cursor syncs the scripts to each member's machine (`~/.cursor/managed/team_<id>/hooks/`) and runs them on the next event.
+
+### Cursor Teams: system hooks through MDM
+
+Teams-plan admins install a machine-wide `hooks.json` and the script with their MDM, running as root or SYSTEM. The deploy scripts bake the endpoint and key into the installed hook:
+
+| OS | Script | Installs |
+|---|---|---|
+| macOS | `deploy-mdm.sh` | `/Library/Application Support/Cursor/hooks.json` and `hooks/cursor-roi.sh` |
+| Linux | `deploy-mdm.sh` | `/etc/cursor/hooks.json` and `hooks/cursor-roi.sh` |
+| Windows | `deploy-mdm.ps1` | `C:\ProgramData\Cursor\hooks.json` and `hooks\cursor-roi.ps1` |
+
+macOS and Linux:
+
+```bash
+sudo ./deploy-mdm.sh --endpoint https://ingress.<region>.coralogix.com:443 --api-key <key>
+# or: sudo CX_ENDPOINT=... CX_API_KEY=... ./deploy-mdm.sh
+```
+
+In Jamf, upload `deploy-mdm.sh` as a script and set parameter 4 to `--endpoint=https://ingress.<region>.coralogix.com:443` and parameter 5 to `--api-key=<key>`. `deploy-mdm.sh` does not edit an existing `hooks.json` that it did not write, because merging JSON safely needs jq or Python. In that case it still installs the hook, prints the four entries to add (`{ "command": "./hooks/cursor-roi.sh" }` under `sessionStart`, `beforeSubmitPrompt`, `afterFileEdit` and `sessionEnd`, as in [`hooks/hooks.example.json`](hooks/hooks.example.json)), and exits 1. Once the entries are in place, re-runs succeed.
+
+Windows (Intune, SCCM, or any tool that runs PowerShell as SYSTEM):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy-mdm.ps1 -Endpoint https://ingress.<region>.coralogix.com:443 -ApiKey <key>
+```
+
+`deploy-mdm.ps1` merges into an existing `hooks.json`: it keeps every other entry, replaces an earlier `cursor-roi.ps1` entry, and saves the previous file as `hooks.json.bak`.
+
+Both deploy scripts take optional `--application`/`--subsystem` (`-Application`/`-Subsystem`) and `--target-dir` (`-TargetDir`), and are safe to re-run on every check-in. The installed hook holds the Send-Your-Data key and is readable by every user of the machine, because Cursor runs it as the signed-in user.
+
+---
+
 ## How it works
 
 Cursor exposes a `~/.cursor/hooks.json` file that registers a command to run at every agent lifecycle event (prompt submitted, tool called, shell command run, file edited, and so on). Each hook receives a JSON payload on stdin describing the event.

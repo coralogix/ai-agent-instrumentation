@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [{ "command": "./hooks/cursor-roi.sh" }],
+    "beforeSubmitPrompt": [{ "command": "./hooks/cursor-roi.sh" }],
+    "afterFileEdit": [{ "command": "./hooks/cursor-roi.sh" }],
+    "sessionEnd": [{ "command": "./hooks/cursor-roi.sh" }]
+  }
+}
