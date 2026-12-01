@@ -273,3 +273,4 @@ Set `CX_OTLP_DEBUG=true` to print the raw event payload, exported trace/span IDs
 - `opentelemetry-sdk` and `opentelemetry-exporter-otlp-proto-http` pip packages (installed automatically)
 - Cursor with agent hooks support (**Cursor Settings → Features → Agent**)
 - A Coralogix tenant with a Send-Your-Data API key
+Cursor ROI ticket test line (safe to delete).
