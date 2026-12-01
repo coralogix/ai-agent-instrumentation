@@ -1,0 +1,212 @@
+#!/bin/sh
+# Coralogix Code Agents ROI hook for Cursor (macOS/Linux). Fill the two values below.
+CX_ENDPOINT=""          # e.g. https://ingress.eu2.coralogix.com:443
+CX_API_KEY=""           # Coralogix Send-Your-Data API key
+CX_APPLICATION_NAME=""  # optional, default cursor
+CX_SUBSYSTEM_NAME=""    # optional, default cursor-hook
+
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# One span per event to <endpoint>/v1/traces; no prompts, code or file paths. Prints {}, exits 0.
+
+HOOK_VERSION="1.0.0"
+SERVICE_NAME="cursor-hook"
+SOURCE_TYPE="anysphere-cursor"
+AGENT_NAME="cursor"
+
+printf '{}\n'
+
+EP="$(printf '%s' "$CX_ENDPOINT" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+KEY="$(printf '%s' "$CX_API_KEY" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+[ -n "$EP" ] && [ -n "$KEY" ] || exit 0
+case "$EP" in
+  http://*|https://*) ;;
+  *) EP="https://$EP" ;;
+esac
+EP="${EP%/}"
+
+EV="$(tr '\r\n' '  ' 2>/dev/null)"
+[ -n "$EV" ] || exit 0
+
+json_str() { # $1=key -> first string value of "key" in $EV, unescaped
+  printf '%s' "$EV" \
+    | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\\([^\"\\\\]*\\(\\\\.[^\"\\\\]*\\)*\\)\".*/\\1/p" \
+    | sed 's/\\\//\//g; s/\\"/"/g; s/\\\\/\\/g'
+}
+
+json_first() { # $1=array key -> first string element
+  printf '%s' "$EV" \
+    | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\\[[[:space:]]*\"\\([^\"\\\\]*\\(\\\\.[^\"\\\\]*\\)*\\)\".*/\\1/p" \
+    | sed 's/\\\//\//g; s/\\"/"/g; s/\\\\/\\/g'
+}
+
+CURSOR_EVENT="$(json_str hook_event_name)"
+SID="$(json_str conversation_id)"
+[ -n "$SID" ] || SID="$(json_str session_id)"
+[ -n "$SID" ] || exit 0
+
+EMAIL="${CURSOR_USER_EMAIL:-}"
+[ -n "$EMAIL" ] || EMAIL="$(json_str user_email)"
+ROOT="${CURSOR_PROJECT_DIR:-}"
+[ -n "$ROOT" ] || ROOT="$(json_first workspace_roots)"
+
+TOOL=""; DIR="$ROOT"
+case "$CURSOR_EVENT" in
+  sessionStart)       HOOK="SessionStart" ;;
+  beforeSubmitPrompt) HOOK="UserPromptSubmit" ;;
+  sessionEnd)         HOOK="SessionEnd" ;;
+  afterFileEdit)
+    HOOK="PostToolUse"; TOOL="Edit"
+    _file="$(json_str file_path)"
+    [ -n "$_file" ] && [ -d "$(dirname "$_file")" ] && DIR="$(dirname "$_file")"
+    ;;
+  *) exit 0 ;;
+esac
+EV=""
+
+TIME_NS="$(date +%s%N 2>/dev/null)"
+case "$TIME_NS" in
+  ''|*[!0-9]*) TIME_NS="$(perl -MTime::HiRes=time -e 'printf("%.0f", time()*1e9)' 2>/dev/null)" ;;
+esac
+case "$TIME_NS" in ''|*[!0-9]*) TIME_NS="$(date +%s)000000000" ;; esac
+
+sha256_hex() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum
+  elif command -v shasum >/dev/null 2>&1; then shasum -a 256
+  else openssl dgst -sha256 -r
+  fi 2>/dev/null | cut -c1-64
+}
+TRACE_ID="$(printf '%s' "$SID" | sha256_hex | cut -c1-32)"
+SPAN_ID="$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
+[ ${#TRACE_ID} -eq 32 ] && [ ${#SPAN_ID} -eq 16 ] || exit 0
+
+GIT_BIN=""
+if [ "$(uname -s 2>/dev/null)" = Darwin ]; then
+  # /usr/bin/git is the xcode-select shim on macOS: it can pop an install dialog.
+  for _cand in /opt/homebrew/bin/git /usr/local/bin/git \
+    /Library/Developer/CommandLineTools/usr/bin/git \
+    /Applications/*.app/Contents/Developer/usr/bin/git; do
+    if [ -x "$_cand" ]; then GIT_BIN="$_cand"; break; fi
+  done
+  if [ -z "$GIT_BIN" ]; then
+    _p="$(command -v git 2>/dev/null)"
+    case "$_p" in ""|/usr/bin/git) ;; *) GIT_BIN="$_p" ;; esac
+  fi
+else
+  GIT_BIN="$(command -v git 2>/dev/null)"
+fi
+
+git_bounded() { # git args...; stdout of git; killed after 5s
+  [ -n "$GIT_BIN" ] || return 1
+  _o="$(mktemp "${TMPDIR:-/tmp}/cx-git.XXXXXX")" || return 1
+  "$GIT_BIN" "$@" </dev/null >"$_o" 2>/dev/null & _gp=$!
+  ( sleep 5; kill -TERM "$_gp" 2>/dev/null ) </dev/null >/dev/null 2>&1 & _gw=$!
+  wait "$_gp" 2>/dev/null; _rc=$?
+  kill -TERM "$_gw" 2>/dev/null; wait "$_gw" 2>/dev/null
+  cat "$_o"; rm -f "$_o"
+  return "$_rc"
+}
+
+parse_remote() { # $1=origin URL -> sets REPO_URL REPO_NAME, no user info
+  REPO_URL=""; REPO_NAME=""
+  case "$1" in
+    "") return 1 ;;
+    *://*)
+      _scheme="${1%%://*}"
+      _rest="${1#*://}"
+      _authority="${_rest%%/*}"
+      _host="${_authority##*@}"
+      case "$_host" in
+        *[?#]*) _host="${_host%%[?#]*}"; _path="" ;;
+        *)
+          case "$_rest" in */*) _path="/${_rest#*/}" ;; *) _path="" ;; esac
+          _path="${_path%%[?#]*}"
+          ;;
+      esac
+      [ "$_scheme" != file ] && [ -n "$_host" ] || return 1
+      REPO_URL="$_scheme://$_host$_path"
+      ;;
+    *:*)
+      _prefix="${1%%:*}"
+      _path="${1#*:}"
+      _host="${_prefix##*@}"
+      case "$_path" in :*) return 1 ;; esac
+      case "$_prefix" in */*|*\\*) return 1 ;; esac
+      [ ${#_host} -ge 2 ] || return 1
+      while case "$_path" in /*) true ;; *) false ;; esac; do _path="${_path#/}"; done
+      REPO_URL="ssh://$_host/$_path"
+      ;;
+    *) return 1 ;;
+  esac
+  while case "$_path" in /*) true ;; *) false ;; esac; do _path="${_path#/}"; done
+  while case "$_path" in */) true ;; *) false ;; esac; do _path="${_path%/}"; done
+  _path="${_path%.git}"
+  case "$_path" in
+    */*) _parent="${_path%/*}"; REPO_NAME="${_parent##*/}/${_path##*/}" ;;
+    *)   REPO_NAME="$_path" ;;
+  esac
+}
+
+json_escape() {
+  printf '%s' "$1" | awk '
+    BEGIN { ORS = "" }
+    {
+      if (NR > 1) printf "\\n"
+      s = $0
+      gsub(/\\/, "\\\\", s)
+      gsub(/"/, "\\\"", s)
+      gsub(/\t/, "\\t", s)
+      gsub(/\r/, "\\r", s)
+      printf "%s", s
+    }'
+}
+
+ATTRS=""
+add_attr() { # $1=key $2=value, skipped when empty
+  [ -n "$2" ] || return 0
+  ATTRS="${ATTRS:+$ATTRS,}{\"key\":\"$1\",\"value\":{\"stringValue\":\"$(json_escape "$2")\"}}"
+}
+
+send_span() {
+  for _var in $(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$_var"; done
+
+  add_attr agent_name "$AGENT_NAME"
+  add_attr hook_event "$HOOK"
+  add_attr session_id "$SID"
+  add_attr user_email "$EMAIL"
+  if [ -n "$TOOL" ]; then
+    add_attr tool_name "$TOOL"
+    add_attr tool_success true
+  fi
+  if [ -n "$DIR" ] && [ -d "$DIR" ] && parse_remote "$(git_bounded -C "$DIR" remote get-url origin)"; then
+    add_attr vcs_repository_url_full "$REPO_URL"
+    add_attr vcs_repository_name "$REPO_NAME"
+    _ref="$(git_bounded -C "$DIR" symbolic-ref --quiet HEAD)"
+    case "$_ref" in refs/heads/?*) add_attr vcs_ref_head_name "${_ref#refs/heads/}" ;; esac
+  fi
+
+  _rattrs="{\"key\":\"service.name\",\"value\":{\"stringValue\":\"$SERVICE_NAME\"}},{\"key\":\"cx.source.integration.type\",\"value\":{\"stringValue\":\"$SOURCE_TYPE\"}},{\"key\":\"cx.integration.source.version\",\"value\":{\"stringValue\":\"$HOOK_VERSION\"}}"
+  _rattrs="$_rattrs,{\"key\":\"cx.application.name\",\"value\":{\"stringValue\":\"$(json_escape "${CX_APPLICATION_NAME:-cursor}")\"}}"
+  _rattrs="$_rattrs,{\"key\":\"cx.subsystem.name\",\"value\":{\"stringValue\":\"$(json_escape "${CX_SUBSYSTEM_NAME:-cursor-hook}")\"}}"
+  _span="{\"traceId\":\"$TRACE_ID\",\"spanId\":\"$SPAN_ID\",\"name\":\"agent_hook.$HOOK\",\"kind\":1,\"startTimeUnixNano\":\"$TIME_NS\",\"endTimeUnixNano\":\"$TIME_NS\",\"attributes\":[$ATTRS]}"
+  _payload="{\"resourceSpans\":[{\"resource\":{\"attributes\":[$_rattrs]},\"scopeSpans\":[{\"scope\":{\"name\":\"$SERVICE_NAME\",\"version\":\"$HOOK_VERSION\"},\"spans\":[$_span]}]}]}"
+
+  printf '%s' "$_payload" | curl -s -o /dev/null --max-time 5 \
+    -X POST "$EP/v1/traces" \
+    -H 'Content-Type: application/json' \
+    -H "Authorization: Bearer $KEY" \
+    --data-binary @- 2>/dev/null
+}
+
+( trap '' HUP; send_span ) </dev/null >/dev/null 2>&1 &
+exit 0
