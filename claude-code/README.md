@@ -289,6 +289,12 @@ The hook reads the event, stamps its time, and starts a background process that 
 
 **How the hook gets its config (single source of truth):** Claude Code does not reliably propagate the settings `env` block to hook subprocesses — `OTEL_*` are stripped, and on Windows the whole block is dropped ([claude-code#20112](https://github.com/anthropics/claude-code/issues/20112)) — so the hook cannot read its environment. Instead, both hooks read the same Claude Code managed settings that already hold the telemetry config and pull the three values (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_RESOURCE_ATTRIBUTES`) straight from their `env` block. For each value they use the first source that sets it, in the [order Claude Code uses](https://code.claude.com/docs/en/managed-settings#how-claude-code-combines-managed-sources): the server-managed cache (`~/.claude/remote-settings.json`, written when settings come from the admin console), the MDM policy (macOS configuration profile `com.anthropic.claudecode` under `/Library/Managed Preferences/`, Windows `HKLM\SOFTWARE\Policies\ClaudeCode\Settings`), the endpoint-managed file (macOS `/Library/Application Support/ClaudeCode/managed-settings.json`, Windows `C:\Program Files\ClaudeCode\managed-settings.json`), then `~/.claude/settings.json`. So the hook sends to the same endpoint, with the same key, as Claude Code's native telemetry, and you configure the `env` block only once.
 
+### Deploy as a Claude plugin (no MDM)
+
+[`plugin/coralogix-roi-hooks.zip`](plugin/coralogix-roi-hooks.zip) is a Claude plugin that carries both hook scripts and the same five hooks. In claude.ai, an organization Owner opens **Organization settings > Plugins & skills**, selects **Add > Upload a plugin**, uploads the zip, and publishes it as **Required**. It then syncs to every Claude Code session signed in with claude.ai, so the managed settings need only the telemetry `env` block, without the `hooks` block. Sessions that sign in with an API key, Amazon Bedrock, or Google Vertex AI don't sync plugins; deliver the hooks to them with MDM.
+
+After you change `plugin/` or the hook scripts, rebuild the zip with `sh claude-code/plugin/build.sh`.
+
 ### Deploy with Jamf (macOS)
 
 1. **Policy:** add [`hooks/deploy-jamf.sh`](hooks/deploy-jamf.sh) as a Jamf script and run it in a policy. It writes the hook to `/usr/local/bin/claude.sh` (root-owned, mode 755). Its embedded copy is byte-for-byte identical to `hooks/claude.sh`.
