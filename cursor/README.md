@@ -13,7 +13,7 @@ A single script, `hooks/cursor-roi.sh` (macOS/Linux) or `hooks/cursor-roi.ps1` (
 | `afterFileEdit` | `agent_hook.PostToolUse` (`tool_name=Edit`) | the edited file's folder |
 | `sessionEnd` | `agent_hook.SessionEnd` | the project root |
 
-The span holds the conversation id, the user email, the origin URL (credentials stripped), `owner/repo`, and the current branch. It never holds prompt text, code, or file paths. The script needs only `sh`, `git` and `curl` (built-in PowerShell 5.1 on Windows), always prints `{}` and exits 0, and runs git and the POST in the background, so it never blocks the agent. Without git, or outside a repository, the span is sent without the repository fields.
+The span holds the conversation id, the user email, the origin URL (credentials stripped), `owner/repo`, and the current branch. It never holds prompt text, code, or file paths. The script needs only `git`, `curl` and the standard `sh` tools (built-in PowerShell 5.1 on Windows), always prints `{}` and exits 0, and runs git and the POST in the background, so it never blocks the agent. Without git, or outside a repository, the span is sent without the repository fields.
 
 You need your Coralogix OTLP endpoint (for example `https://ingress.eu2.coralogix.com:443`, see the [region table](#otlp-ingress-by-region)) and a Send-Your-Data API key. Use one delivery path per machine, the dashboard or MDM. Both together send duplicate spans.
 
@@ -61,9 +61,20 @@ powershell -ExecutionPolicy Bypass -File deploy-mdm.ps1 -Endpoint https://ingres
 
 Both deploy scripts take optional `--application`/`--subsystem` (`-Application`/`-Subsystem`) and `--target-dir` (`-TargetDir`), and are safe to re-run on every check-in. The installed hook holds the Send-Your-Data key and is readable by every user of the machine, because Cursor runs it as the signed-in user.
 
+Use a key that can only send data, and rotate it as you do your other ingestion keys. `deploy-mdm.ps1` lets only SYSTEM and Administrators change `C:\ProgramData\Cursor`. It stops if a standard user owns the existing `hooks.json`, so that an administrator can check that file first.
+
+### Uninstall
+
+- **Dashboard:** delete the hook entries. Cursor removes the scripts at the next sync.
+- **MDM:** delete `hooks/cursor-roi.sh` (or `hooks\cursor-roi.ps1`) and remove its four entries from `hooks.json` in the folder above. If the file has no other entries, delete it.
+
+### Moving from the earlier Python hooks
+
+Remove the earlier hooks from each machine, or both will run: delete the `coralogix_hook.*` files from `~/.cursor/hooks/`, and remove the entries that run them from `~/.cursor/hooks.json`. Uninstall the Coralogix extension if you installed the hooks with it.
+
 ## OTLP ingress by region
 
-Both installers require `https://` (or `http://localhost`, `http://127.0.0.1`, or `http://[::1]` for a local collector) - any other scheme is rejected so your API key is never sent in cleartext.
+The scripts and the installers require `https://` (or `http://localhost`, `http://127.0.0.1`, or `http://[::1]` for a local collector). They reject any other scheme, so your API key is never sent in cleartext.
 
 | Domain | OTLP endpoint |
 |---|---|

@@ -40,8 +40,11 @@ function ConvertTo-ProcessArgument([string]$s) {
 # git with a 5s bound and no inherited GIT_* variables; trimmed stdout on success, else ''.
 function Invoke-GitBounded([string]$Dir, [string[]]$GitArgs) {
     try {
+        # The full path: Windows searches the current folder, which can be a repository, before PATH.
+        $git = Get-Command git.exe -CommandType Application | Select-Object -First 1
+        if (-not $git) { return '' }
         $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.FileName = 'git'
+        $psi.FileName = $git.Path
         $psi.Arguments = '-C ' + (ConvertTo-ProcessArgument $Dir) + ' ' + ($GitArgs -join ' ')
         $psi.RedirectStandardInput = $true
         $psi.RedirectStandardOutput = $true
@@ -73,6 +76,12 @@ function Get-RepositoryName([string]$Path) {
     return $p
 }
 
+# What is left of an unusual remote can still hold credentials.
+function Select-CleanRemote([string]$CleanUrl, [string]$Path) {
+    if ($CleanUrl -match '[@\s]') { return $null }
+    return @($CleanUrl, (Get-RepositoryName $Path))
+}
+
 # Origin URL without user info, query or fragment, and owner/repo; $null for a local origin.
 function Get-Remote([string]$Url) {
     if (-not $Url) { return $null }
@@ -90,8 +99,8 @@ function Get-Remote([string]$Url) {
         if ($netloc.Contains('[') -ne $netloc.Contains(']')) { return $null }
         $path = ($rest -split '[?#]', 2)[0]
         $hostPart = $netloc.Substring($netloc.LastIndexOf('@') + 1)
-        if ($scheme -eq 'file' -or -not $hostPart) { return $null }
-        return @(($scheme + '://' + $hostPart + $path), (Get-RepositoryName $path))
+        if (@('http', 'https', 'ssh', 'git') -notcontains $scheme -or -not $hostPart) { return $null }
+        return Select-CleanRemote ($scheme + '://' + $hostPart + $path) $path
     }
     $colon = $Url.IndexOf(':')
     if ($colon -lt 0) { return $null }
@@ -99,7 +108,7 @@ function Get-Remote([string]$Url) {
     $path = $Url.Substring($colon + 1)
     $hostPart = $prefix.Substring($prefix.LastIndexOf('@') + 1)
     if ($path.StartsWith(':') -or $prefix.Contains('/') -or $prefix.Contains('\') -or $hostPart.Length -lt 2) { return $null }
-    return @(('ssh://' + $hostPart + '/' + $path.TrimStart('/')), (Get-RepositoryName $path))
+    return Select-CleanRemote ('ssh://' + $hostPart + '/' + $path.TrimStart('/')) $path
 }
 
 function Send-Span($f, [string]$Endpoint, [string]$Key) {
@@ -164,7 +173,9 @@ try {
     $ep = ([string]$CX_ENDPOINT).Trim()
     $key = ([string]$CX_API_KEY).Trim()
     if (-not $ep -or -not $key) { exit 0 }
-    if ($ep -notmatch '^https?://') { $ep = "https://$ep" }
+    if ($ep -notmatch '://') { $ep = "https://$ep" }
+    # Never send the key in cleartext.
+    if ($ep -match '@' -or $ep -notmatch '^(https://|http://(localhost|127\.0\.0\.1|\[::1\])([:/]|$))') { exit 0 }
     $ep = $ep.TrimEnd('/')
 
     if ($isSender) {
@@ -186,10 +197,12 @@ try {
 
     $sid = [string]$ev.conversation_id
     if (-not $sid) { $sid = [string]$ev.session_id }
-    if (-not $sid) { exit 0 }
+    # An id or email of another shape is not one: malformed input must not leak other text.
+    if ($sid -cnotmatch '\A[A-Za-z0-9._:-]{1,128}\z') { exit 0 }
 
     $email = [string]$env:CURSOR_USER_EMAIL
     if (-not $email) { $email = [string]$ev.user_email }
+    if ($email.Length -gt 254 -or $email -notmatch '\A[^@\s"\\<>,;:]+@[^@\s"\\<>,;:]+\z') { $email = '' }
     $dir = [string]$env:CURSOR_PROJECT_DIR
     if (-not $dir -and $ev.workspace_roots) { $dir = [string]@($ev.workspace_roots)[0] }
 
