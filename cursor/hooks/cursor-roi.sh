@@ -26,11 +26,16 @@ AGENT_NAME="cursor"
 
 printf '{}\n'
 
+LC_ALL=C; export LC_ALL
+
 EP="$(printf '%s' "$CX_ENDPOINT" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
 KEY="$(printf '%s' "$CX_API_KEY" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
 [ -n "$EP" ] && [ -n "$KEY" ] || exit 0
 case "$EP" in
-  http://*|https://*) ;;
+  *@*) exit 0 ;;
+  https://*) ;;
+  http://localhost|http://localhost[:/]*|http://127.0.0.1|http://127.0.0.1[:/]*|http://\[::1\]|http://\[::1\][:/]*) ;;
+  *://*) exit 0 ;; # never send the key in cleartext
   *) EP="https://$EP" ;;
 esac
 EP="${EP%/}"
@@ -38,7 +43,7 @@ EP="${EP%/}"
 EV="$(tr '\r\n' '  ' 2>/dev/null)"
 [ -n "$EV" ] || exit 0
 
-json_str() { # $1=key -> first string value of "key" in $EV, unescaped
+json_str() { # $1=key -> last string value of "key" in $EV, unescaped
   printf '%s' "$EV" \
     | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\\([^\"\\\\]*\\(\\\\.[^\"\\\\]*\\)*\\)\".*/\\1/p" \
     | sed 's/\\\//\//g; s/\\"/"/g; s/\\\\/\\/g'
@@ -53,10 +58,14 @@ json_first() { # $1=array key -> first string element
 CURSOR_EVENT="$(json_str hook_event_name)"
 SID="$(json_str conversation_id)"
 [ -n "$SID" ] || SID="$(json_str session_id)"
-[ -n "$SID" ] || exit 0
+# An id or email of another shape is not one: malformed input must not leak other text.
+case "$SID" in ''|*[!A-Za-z0-9._:-]*) exit 0 ;; esac
+[ ${#SID} -le 128 ] || exit 0
 
 EMAIL="${CURSOR_USER_EMAIL:-}"
 [ -n "$EMAIL" ] || EMAIL="$(json_str user_email)"
+case "$EMAIL" in *[[:space:]\"\\\<\>,\;:]*|*@*@*) EMAIL="" ;; ?*@?*) ;; *) EMAIL="" ;; esac
+[ ${#EMAIL} -le 254 ] || EMAIL=""
 ROOT="${CURSOR_PROJECT_DIR:-}"
 [ -n "$ROOT" ] || ROOT="$(json_first workspace_roots)"
 
@@ -133,7 +142,8 @@ parse_remote() { # $1=origin URL -> sets REPO_URL REPO_NAME, no user info
           _path="${_path%%[?#]*}"
           ;;
       esac
-      [ "$_scheme" != file ] && [ -n "$_host" ] || return 1
+      case "$_scheme" in http|https|ssh|git) ;; *) return 1 ;; esac
+      [ -n "$_host" ] || return 1
       REPO_URL="$_scheme://$_host$_path"
       ;;
     *:*)
@@ -148,6 +158,8 @@ parse_remote() { # $1=origin URL -> sets REPO_URL REPO_NAME, no user info
       ;;
     *) return 1 ;;
   esac
+  # What is left of an unusual remote can still hold credentials.
+  case "$REPO_URL" in *@*|*[[:space:]]*) REPO_URL=""; return 1 ;; esac
   while case "$_path" in /*) true ;; *) false ;; esac; do _path="${_path#/}"; done
   while case "$_path" in */) true ;; *) false ;; esac; do _path="${_path%/}"; done
   _path="${_path%.git}"
@@ -157,18 +169,8 @@ parse_remote() { # $1=origin URL -> sets REPO_URL REPO_NAME, no user info
   esac
 }
 
-json_escape() {
-  printf '%s' "$1" | awk '
-    BEGIN { ORS = "" }
-    {
-      if (NR > 1) printf "\\n"
-      s = $0
-      gsub(/\\/, "\\\\", s)
-      gsub(/"/, "\\\"", s)
-      gsub(/\t/, "\\t", s)
-      gsub(/\r/, "\\r", s)
-      printf "%s", s
-    }'
+json_escape() { # drops control characters
+  printf '%s' "$1" | tr -d '\000-\037\177' | sed 's/\\/\\\\/g; s/"/\\"/g'
 }
 
 ATTRS=""
@@ -201,11 +203,14 @@ send_span() {
   _span="{\"traceId\":\"$TRACE_ID\",\"spanId\":\"$SPAN_ID\",\"name\":\"agent_hook.$HOOK\",\"kind\":1,\"startTimeUnixNano\":\"$TIME_NS\",\"endTimeUnixNano\":\"$TIME_NS\",\"attributes\":[$ATTRS]}"
   _payload="{\"resourceSpans\":[{\"resource\":{\"attributes\":[$_rattrs]},\"scopeSpans\":[{\"scope\":{\"name\":\"$SERVICE_NAME\",\"version\":\"$HOOK_VERSION\"},\"spans\":[$_span]}]}]}"
 
+  # curl reads the key from a file descriptor: every user can read a command line.
   printf '%s' "$_payload" | curl -s -o /dev/null --max-time 5 \
     -X POST "$EP/v1/traces" \
     -H 'Content-Type: application/json' \
-    -H "Authorization: Bearer $KEY" \
-    --data-binary @- 2>/dev/null
+    -K /dev/fd/3 \
+    --data-binary @- 2>/dev/null 3<<CURL_CONFIG
+header = "Authorization: Bearer $(json_escape "$KEY")"
+CURL_CONFIG
 }
 
 ( trap '' HUP; send_span ) </dev/null >/dev/null 2>&1 &
