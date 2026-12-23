@@ -63,6 +63,10 @@ Both deploy scripts take optional `--application`/`--subsystem` (`-Application`/
 
 Use a key that can only send data, and rotate it as you do your other ingestion keys. `deploy-mdm.ps1` lets only SYSTEM and Administrators change `C:\ProgramData\Cursor`. It stops if a standard user owns the existing `hooks.json`, so that an administrator can check that file first.
 
+### Where the data goes
+
+Coralogix stores these spans in the `ai.raw.anysphere.cursor.spans` dataset. The dataset is restricted by default: no one can read it until an admin [grants access](https://coralogix.com/docs/user-guides/data-layer/default-dataspace/ai-raw-anysphere-cursor-spans/).
+
 ### Uninstall
 
 - **Dashboard:** delete the hook entries. Cursor removes the scripts at the next sync.
