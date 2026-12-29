@@ -38,7 +38,7 @@ cat << 'EOF' > "$TARGET_FILE"
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Claude Code hook (macOS): one span per session event, so AI Center can link
+# Claude Code hook (macOS and Linux): one span per session event, so AI Center can link
 # each session to the git branches it works on.
 #
 # Sends one OTLP/JSON span "agent_hook.<event>" to /v1/traces on SessionStart,
@@ -54,6 +54,7 @@ cat << 'EOF' > "$TARGET_FILE"
 # SessionEnd budget and the end of `claude -p`.
 #
 # Uses only tools that ship with macOS: /bin/sh, plutil, curl, awk, shasum, od.
+# On Linux it needs curl, and jq or python3 to read JSON.
 # git is optional: without it the span has no vcs_* attributes.
 #
 # Config is read in Claude Code's managed-source order (the server-managed
@@ -65,16 +66,20 @@ cat << 'EOF' > "$TARGET_FILE"
 #   OTEL_RESOURCE_ATTRIBUTES      ("cx.application.name=x,cx.subsystem.name=y")
 # Legacy CX_HOOK_* keys (CX_HOOK_OTLP_ENDPOINT / CX_HOOK_API_KEY /
 # CX_HOOK_APPLICATION_NAME / CX_HOOK_SUBSYSTEM_NAME) are read as fallbacks.
+# CX_HOOK_HEADERS_HELPER is a command that prints {"Authorization": "..."}, for
+# machines that hold no key. It runs for each span, only when no key is set.
 # Optional flags (manual testing): --settings-file, --otlp-endpoint,
 # --otlp-headers, --resource-attributes.
 # A failed send writes its time and HTTP status (never the key) to
-# ~/.claude/coralogix-hook-last-error.txt.
+# coralogix-hook-last-error.txt in the Claude Code config folder.
 
 AGENT_NAME="claude-code"
 SERVICE_NAME="claude-code-hook"
 # Coralogix routes spans of this source type to the Claude Code spans dataset.
 SOURCE_TYPE="claude_code_agent"
-LAST_ERROR_FILE="$HOME/.claude/coralogix-hook-last-error.txt"
+OS="$(uname -s)"
+CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+LAST_ERROR_FILE="$CONFIG_DIR/coralogix-hook-last-error.txt"
 
 trim() { # strip leading/trailing whitespace
   printf '%s' "$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
@@ -98,6 +103,23 @@ while [ $# -gt 0 ]; do
   [ $# -gt 0 ] && shift
 done
 
+json_get() { # $1=file $2=dotted path -> value on stdout; fails if absent
+  if [ "$OS" = Darwin ]; then
+    plutil -extract "$2" raw -o - "$1" 2>/dev/null
+  elif command -v jq >/dev/null 2>&1; then
+    jq -er --arg p "$2" 'getpath($p / ".") | scalars | values | tostring' "$1" 2>/dev/null
+  else
+    python3 -I -c '
+import functools, json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    value = functools.reduce(lambda d, k: d[k], sys.argv[2].split("."), json.load(f))
+if value is None or isinstance(value, (dict, list)):
+    sys.exit(1)
+text = value if isinstance(value, str) else json.dumps(value)
+sys.stdout.buffer.write(text.encode("utf-8", "replace"))' "$1" "$2" 2>/dev/null
+  fi
+}
+
 # ---------------------------------------------------------------------------
 # Config: env.<KEY> from the first settings source that defines it, in Claude
 # Code's managed-source order, so a defined empty value turns the key off as it
@@ -105,17 +127,18 @@ done
 # ---------------------------------------------------------------------------
 extract_env() { # $1=file $2=key -> value on stdout (empty if absent)
   [ -f "$1" ] || return 1
-  plutil -extract "env.$2" raw -o - "$1" 2>/dev/null
+  json_get "$1" "env.$2"
 }
 
 get_cfg() { # $1=env key
   for _f in \
     "$SETTINGS_FILE" \
-    "$HOME/.claude/remote-settings.json" \
+    "$CONFIG_DIR/remote-settings.json" \
     "/Library/Managed Preferences/$(id -un 2>/dev/null)/com.anthropic.claudecode.plist" \
     "/Library/Managed Preferences/com.anthropic.claudecode.plist" \
     "/Library/Application Support/ClaudeCode/managed-settings.json" \
-    "$HOME/.claude/settings.json"
+    "/etc/claude-code/managed-settings.json" \
+    "$CONFIG_DIR/settings.json"
   do
     [ -n "$_f" ] || continue
     _v="$(extract_env "$_f" "$1")" && { printf '%s' "$_v"; return 0; }
@@ -146,8 +169,10 @@ if [ -z "$AUTH" ]; then
   _k="$(get_cfg CX_HOOK_API_KEY)"
   [ -n "$_k" ] && AUTH="Bearer $_k"
 fi
-# Off until an endpoint and a key are configured.
-[ -n "$EP" ] && [ -n "$AUTH" ] || exit 0
+HELPER=""
+[ -n "$AUTH" ] || HELPER="$(get_cfg CX_HOOK_HEADERS_HELPER)"
+# Off until an endpoint and a key or a helper are configured.
+[ -n "$EP" ] && [ -n "$AUTH$HELPER" ] || exit 0
 
 case "$EP" in
   http://*|https://*) ;;
@@ -182,7 +207,7 @@ EV="$(mktemp "${TMPDIR:-/tmp}/cx-hook.XXXXXX")" || exit 0
 trap 'rm -f "$EV"' EXIT
 cat > "$EV" 2>/dev/null || exit 0
 
-get_ev() { plutil -extract "$1" raw -o - "$EV" 2>/dev/null; }
+get_ev() { json_get "$EV" "$1"; }
 
 SID="$(get_ev session_id)"
 HOOK="$(get_ev hook_event_name)"
@@ -248,15 +273,16 @@ case "$HOOK" in
   *) tracing_on && turn_span "${TRACEPARENT:-}" ;;
 esac
 if [ -z "$TRACE_ID" ]; then
-  TRACE_ID="$(printf '%s' "$SID" | shasum -a 256 2>/dev/null | cut -c1-32)"
+  if [ "$OS" = Darwin ]; then _sha="shasum -a 256"; else _sha=sha256sum; fi
+  TRACE_ID="$(printf '%s' "$SID" | $_sha 2>/dev/null | cut -c1-32)"
   PARENT_ID=""
 fi
 SPAN_ID="$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 [ ${#TRACE_ID} -eq 32 ] && [ ${#SPAN_ID} -eq 16 ] || exit 0
 
 # ---------------------------------------------------------------------------
-# Repository (git optional). Resolve an ABSOLUTE git binary: hooks get a
-# bare-bones PATH where the only git is the /usr/bin/git shim, which pops a GUI
+# Repository (git optional). Resolve an ABSOLUTE git binary: on macOS, hooks get
+# a bare-bones PATH where the only git is the /usr/bin/git shim, which pops a GUI
 # install dialog on Macs without the developer tools. Every git call is bounded
 # to 5s, so a hung mount degrades instead of stalling.
 # ---------------------------------------------------------------------------
@@ -271,7 +297,7 @@ do
 done
 if [ -z "$GIT_BIN" ]; then
   _p="$(command -v git 2>/dev/null)"
-  case "$_p" in ""|/usr/bin/git) ;; *) GIT_BIN="$_p" ;; esac
+  case "$OS:$_p" in *:|Darwin:/usr/bin/git) ;; *) GIT_BIN="$_p" ;; esac
 fi
 
 git_bounded() { # git args...; echoes stdout; returns git rc; SIGTERM'd after 5s
@@ -351,7 +377,7 @@ add_attr() { # $1=key $2=value -> string attribute, skipped when empty
 }
 
 record_error() { # $1=message; the sender runs detached, so this file is the only trace of a failure
-  [ -d "$HOME/.claude" ] || return 0
+  [ -d "$CONFIG_DIR" ] || return 0
   printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" > "$LAST_ERROR_FILE" 2>/dev/null
 }
 
@@ -363,7 +389,7 @@ send_span() {
   add_attr hook_event "$HOOK"
   add_attr session_id "$SID"
   # The claude.ai login cached in ~/.claude.json, when present. It can outlive a switch to an API key.
-  add_attr user_email "$(plutil -extract oauthAccount.emailAddress raw -o - "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" 2>/dev/null)"
+  add_attr user_email "$(json_get "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" oauthAccount.emailAddress)"
   add_attr tool_name "$TOOL"
   if [ -n "$DIR" ] && parse_remote "$(git_bounded -C "$DIR" remote get-url origin)"; then
     add_attr vcs_repository_url_full "$REPO_URL"
@@ -380,6 +406,14 @@ send_span() {
   [ -n "$PARENT_ID" ] && _parent=",\"parentSpanId\":\"$PARENT_ID\""
   _span="{\"traceId\":\"$TRACE_ID\",\"spanId\":\"$SPAN_ID\"$_parent,\"name\":\"agent_hook.$(json_escape "$HOOK")\",\"kind\":1,\"startTimeUnixNano\":\"$TIME_NS\",\"endTimeUnixNano\":\"$TIME_NS\",\"attributes\":[$ATTRS]}"
   _payload="{\"resourceSpans\":[{\"resource\":{\"attributes\":[$_rattrs]},\"scopeSpans\":[{\"scope\":{\"name\":\"$SERVICE_NAME\"},\"spans\":[$_span]}]}]}"
+
+  if [ -n "$HELPER" ]; then
+    _hdrs="$(mktemp "${TMPDIR:-/tmp}/cx-hdrs.XXXXXX")" || return 0
+    /bin/sh -c "$HELPER" </dev/null >"$_hdrs" 2>/dev/null
+    AUTH="$(json_get "$_hdrs" Authorization)"
+    rm -f "$_hdrs"
+    [ -n "$AUTH" ] || { record_error "headers helper gave no Authorization"; return 0; }
+  fi
 
   # curl follows no redirect, so the key never goes to another URL.
   _code="$(printf '%s' "$_payload" | curl -s -o /dev/null -w '%{http_code}' --max-time 5 \

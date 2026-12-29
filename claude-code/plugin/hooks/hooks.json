@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "case \"$(uname -s)\" in Darwin) exec /bin/sh \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.sh\";; MINGW*|MSYS*|CYGWIN*) exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.ps1\";; *) exit 0;; esac",
+            "command": "case \"$(uname -s)\" in Darwin|Linux) exec /bin/sh \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.sh\";; MINGW*|MSYS*|CYGWIN*) exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.ps1\";; *) exit 0;; esac",
             "async": true
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "case \"$(uname -s)\" in Darwin) exec /bin/sh \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.sh\";; MINGW*|MSYS*|CYGWIN*) exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.ps1\";; *) exit 0;; esac",
+            "command": "case \"$(uname -s)\" in Darwin|Linux) exec /bin/sh \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.sh\";; MINGW*|MSYS*|CYGWIN*) exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.ps1\";; *) exit 0;; esac",
             "async": true
           }
         ]
@@ -29,7 +29,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "case \"$(uname -s)\" in Darwin) exec /bin/sh \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.sh\";; MINGW*|MSYS*|CYGWIN*) exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.ps1\";; *) exit 0;; esac",
+            "command": "case \"$(uname -s)\" in Darwin|Linux) exec /bin/sh \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.sh\";; MINGW*|MSYS*|CYGWIN*) exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.ps1\";; *) exit 0;; esac",
             "async": true
           }
         ]
@@ -40,7 +40,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "case \"$(uname -s)\" in Darwin) exec /bin/sh \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.sh\";; MINGW*|MSYS*|CYGWIN*) exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.ps1\";; *) exit 0;; esac",
+            "command": "case \"$(uname -s)\" in Darwin|Linux) exec /bin/sh \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.sh\";; MINGW*|MSYS*|CYGWIN*) exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.ps1\";; *) exit 0;; esac",
             "async": true
           }
         ]
@@ -51,7 +51,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "case \"$(uname -s)\" in Darwin) exec /bin/sh \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.sh\";; MINGW*|MSYS*|CYGWIN*) exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.ps1\";; *) exit 0;; esac"
+            "command": "case \"$(uname -s)\" in Darwin|Linux) exec /bin/sh \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.sh\";; MINGW*|MSYS*|CYGWIN*) exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.ps1\";; *) exit 0;; esac"
           }
         ]
       }
