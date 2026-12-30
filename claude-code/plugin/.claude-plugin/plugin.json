@@ -1,0 +1,10 @@
+{
+  "name": "coralogix-roi-hooks",
+  "displayName": "Coralogix ROI hooks",
+  "version": "0.1.0",
+  "description": "Sends the Git branch of each Claude Code session to Coralogix, so Code Agents ROI can tie cost to pull requests and tickets. Uses the Coralogix endpoint and key from the Claude Code telemetry settings.",
+  "author": { "name": "Coralogix LTD", "email": "support@coralogix.com" },
+  "homepage": "https://coralogix.com/docs/integrations/ai-observability/claude/claude-code-hooks/",
+  "repository": "https://github.com/coralogix/ai-agent-instrumentation",
+  "license": "Apache-2.0"
+}

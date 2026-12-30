@@ -1,0 +1,60 @@
+{
+  "description": "Sends one span to Coralogix on each session event, with the session ID, repository, and branch.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "case \"$(uname -s)\" in Darwin) exec /bin/sh \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.sh\";; MINGW*|MSYS*|CYGWIN*) exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.ps1\";; *) exit 0;; esac",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "case \"$(uname -s)\" in Darwin) exec /bin/sh \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.sh\";; MINGW*|MSYS*|CYGWIN*) exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.ps1\";; *) exit 0;; esac",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|MultiEdit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "case \"$(uname -s)\" in Darwin) exec /bin/sh \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.sh\";; MINGW*|MSYS*|CYGWIN*) exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.ps1\";; *) exit 0;; esac",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "CwdChanged": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "case \"$(uname -s)\" in Darwin) exec /bin/sh \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.sh\";; MINGW*|MSYS*|CYGWIN*) exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.ps1\";; *) exit 0;; esac",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "case \"$(uname -s)\" in Darwin) exec /bin/sh \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.sh\";; MINGW*|MSYS*|CYGWIN*) exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/scripts/claude.ps1\";; *) exit 0;; esac"
+          }
+        ]
+      }
+    ]
+  }
+}
