@@ -42,7 +42,7 @@ cat << 'EOF' > "$TARGET_FILE"
 # each session to the git branches it works on.
 #
 # Sends one OTLP/JSON span "agent_hook.<event>" to /v1/traces on SessionStart,
-# UserPromptSubmit, CwdChanged, SessionEnd, and PostToolUse of Edit, MultiEdit,
+# UserPromptSubmit, Stop, CwdChanged, SessionEnd, and PostToolUse of Edit, MultiEdit,
 # Write and NotebookEdit. Other events and tools are ignored. The span holds the
 # session id, the event name, the tool name of an edit, the claude.ai login
 # email cached on the machine, and the host URL, owner/repo and branch of the
@@ -215,7 +215,7 @@ HOOK="$(get_ev hook_event_name)"
 
 TOOL=""; DIR=""
 case "$HOOK" in
-  SessionStart|UserPromptSubmit|CwdChanged|SessionEnd) ;;
+  SessionStart|UserPromptSubmit|Stop|CwdChanged|SessionEnd) ;;
   PostToolUse)
     # The edit goes to the branch of the edited file, which can differ from the cwd's.
     TOOL="$(get_ev tool_name)"

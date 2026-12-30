@@ -38,7 +38,7 @@ $Content = @'
 # each session to the git branches it works on.
 #
 # Sends one OTLP/JSON span "agent_hook.<event>" to /v1/traces on SessionStart,
-# UserPromptSubmit, CwdChanged, SessionEnd, and PostToolUse of Edit, MultiEdit,
+# UserPromptSubmit, Stop, CwdChanged, SessionEnd, and PostToolUse of Edit, MultiEdit,
 # Write and NotebookEdit. Other events and tools are ignored. The span holds the
 # session id, the event name, the tool name of an edit, the claude.ai login
 # email cached on the machine, and the host URL, owner/repo and branch of the
@@ -290,7 +290,7 @@ try {
         if (-not $sid -or -not $evName) { exit 0 }
 
         $tool = ''; $file = ''
-        if (@('SessionStart', 'UserPromptSubmit', 'CwdChanged', 'SessionEnd') -ccontains $evName) {
+        if (@('SessionStart', 'UserPromptSubmit', 'Stop', 'CwdChanged', 'SessionEnd') -ccontains $evName) {
         } elseif ($evName -ceq 'PostToolUse') {
             # The edit goes to the branch of the edited file, which can differ from the cwd's.
             $tool = [string]$ev.tool_name
