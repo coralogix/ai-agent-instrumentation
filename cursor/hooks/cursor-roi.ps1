@@ -21,6 +21,8 @@ $CX_SUBSYSTEM_NAME = ''    # optional, default cursor-hook
 $ErrorActionPreference = 'SilentlyContinue'
 $HookVersion = '1.0.0'
 $FieldsVariable = 'CX_CURSOR_ROI_FIELDS'
+$IsSender = $args -contains '-Send'
+if (-not $IsSender) { Write-Output '{}' }
 
 try {
     [Net.ServicePointManager]::SecurityProtocol = `
@@ -45,7 +47,8 @@ function Invoke-GitBounded([string]$Dir, [string[]]$GitArgs) {
         if (-not $git) { return '' }
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.FileName = $git.Path
-        $psi.Arguments = '-C ' + (ConvertTo-ProcessArgument $Dir) + ' ' + ($GitArgs -join ' ')
+        # explicit: ignore a bare repository that a cloned repository carries as plain files.
+        $psi.Arguments = '-c safe.bareRepository=explicit -C ' + (ConvertTo-ProcessArgument $Dir) + ' ' + ($GitArgs -join ' ')
         $psi.RedirectStandardInput = $true
         $psi.RedirectStandardOutput = $true
         $psi.RedirectStandardError = $true
@@ -78,13 +81,13 @@ function Get-RepositoryName([string]$Path) {
 
 # What is left of an unusual remote can still hold credentials.
 function Select-CleanRemote([string]$CleanUrl, [string]$Path) {
-    if ($CleanUrl -match '[@\s]') { return $null }
+    if ($CleanUrl -match '[@\s]' -or $CleanUrl -notmatch '^[a-z]+://(\[[^\]/]*\]|[^:/\[\]]+)(:[0-9]*)?(/|$)') { return $null }
     return @($CleanUrl, (Get-RepositoryName $Path))
 }
 
 # Origin URL without user info, query or fragment, and owner/repo; $null for a local origin.
 function Get-Remote([string]$Url) {
-    if (-not $Url) { return $null }
+    if (-not $Url -or $Url.Length -gt 2048) { return $null }
     if ($Url.Contains('://')) {
         $scheme = ''; $rest = $Url
         $m = [regex]::Match($Url, '^([A-Za-z][A-Za-z0-9+.-]*):')
@@ -111,6 +114,25 @@ function Get-Remote([string]$Url) {
     return Select-CleanRemote ('ssh://' + $hostPart + '/' + $path.TrimStart('/')) $path
 }
 
+# Cursor can give '/c:/repo', and PowerShell 5.1 can read its UTF-8 input as ANSI.
+function Resolve-Folder([string]$Path) {
+    if ($Path -match '^/[A-Za-z]:') { $Path = $Path.Substring(1) }
+    foreach ($p in @($Path, [Text.Encoding]::UTF8.GetString([Text.Encoding]::Default.GetBytes($Path)))) {
+        if ($p -and (Test-Path -LiteralPath $p -PathType Container)) { return $p }
+    }
+    return ''
+}
+
+# The time and reason of the last failed send, never the key. Deleted by the next good send.
+function Set-LastError([string]$Reason) {
+    $folder = Join-Path $env:USERPROFILE '.cursor'
+    $file = Join-Path $folder 'coralogix-hook-last-error.txt'
+    if (-not $Reason) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+    elseif (Test-Path -LiteralPath $folder) {
+        Set-Content -LiteralPath $file -Value ([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ') + ' ' + $Reason)
+    }
+}
+
 function Send-Span($f, [string]$Endpoint, [string]$Key) {
     $attrs = New-Object System.Collections.ArrayList
     function Add-SpanAttr([string]$Name, [string]$Value) {
@@ -132,7 +154,7 @@ function Send-Span($f, [string]$Endpoint, [string]$Key) {
             Add-SpanAttr 'vcs_repository_url_full' $origin[0]
             Add-SpanAttr 'vcs_repository_name' $origin[1]
             $ref = Invoke-GitBounded $dir @('symbolic-ref', '--quiet', 'HEAD')
-            if ($ref.StartsWith('refs/heads/', [StringComparison]::Ordinal)) {
+            if ($ref.Length -le 1024 -and $ref.StartsWith('refs/heads/', [StringComparison]::Ordinal)) {
                 Add-SpanAttr 'vcs_ref_head_name' $ref.Substring('refs/heads/'.Length)
             }
         }
@@ -159,17 +181,21 @@ function Send-Span($f, [string]$Endpoint, [string]$Key) {
         '"attributes":[' + ($attrs -join ',') + ']}]}]}]}'
 
     # No redirect is followed: it would carry the key to another URL.
-    Invoke-WebRequest -Uri "$Endpoint/v1/traces" -Method Post `
-        -Body ([Text.Encoding]::UTF8.GetBytes($payload)) `
-        -ContentType 'application/json' `
-        -Headers @{ Authorization = "Bearer $Key" } `
-        -MaximumRedirection 0 -TimeoutSec 5 -UseBasicParsing | Out-Null
+    try {
+        Invoke-WebRequest -Uri "$Endpoint/v1/traces" -Method Post `
+            -Body ([Text.Encoding]::UTF8.GetBytes($payload)) `
+            -ContentType 'application/json' `
+            -Headers @{ Authorization = "Bearer $Key" } `
+            -UserAgent "cursor-hook/$HookVersion" `
+            -MaximumRedirection 0 -TimeoutSec 5 -UseBasicParsing -ErrorAction Stop | Out-Null
+        Set-LastError ''
+    } catch {
+        $status = [int]$_.Exception.Response.StatusCode
+        if ($status) { Set-LastError "HTTP $status" } else { Set-LastError $_.Exception.GetType().Name }
+    }
 }
 
 try {
-    $isSender = $args -contains '-Send'
-    if (-not $isSender) { [Console]::Out.Write("{}`n") }
-
     $ep = ([string]$CX_ENDPOINT).Trim()
     $key = ([string]$CX_API_KEY).Trim()
     if (-not $ep -or -not $key) { exit 0 }
@@ -178,7 +204,7 @@ try {
     if ($ep -match '@' -or $ep -notmatch '^(https://|http://(localhost|127\.0\.0\.1|\[::1\])([:/]|$))') { exit 0 }
     $ep = $ep.TrimEnd('/')
 
-    if ($isSender) {
+    if ($IsSender) {
         $fieldsJson = [Environment]::GetEnvironmentVariable($FieldsVariable)
         [Environment]::SetEnvironmentVariable($FieldsVariable, $null)
         if (-not $fieldsJson) { exit 0 }
@@ -187,10 +213,15 @@ try {
         exit 0
     }
 
-    $stdin = [Console]::OpenStandardInput()
-    $buffer = New-Object System.IO.MemoryStream
-    $stdin.CopyTo($buffer)
-    $raw = [Text.Encoding]::UTF8.GetString($buffer.ToArray())
+    # Cursor pipes the JSON: a script that PowerShell calls reads it from $input, `-File` from stdin.
+    if ($MyInvocation.ExpectingInput) {
+        $raw = @($input) -join "`n"
+    } else {
+        $stdin = [Console]::OpenStandardInput()
+        $buffer = New-Object System.IO.MemoryStream
+        $stdin.CopyTo($buffer)
+        $raw = [Text.Encoding]::UTF8.GetString($buffer.ToArray())
+    }
     if ($raw.Length -gt 0 -and $raw[0] -eq [char]0xFEFF) { $raw = $raw.Substring(1) }
     $ev = $raw | ConvertFrom-Json
     if (-not $ev) { exit 0 }
@@ -205,17 +236,18 @@ try {
     if ($email.Length -gt 254 -or $email -notmatch '\A[^@\s"\\<>,;:]+@[^@\s"\\<>,;:]+\z') { $email = '' }
     $dir = [string]$env:CURSOR_PROJECT_DIR
     if (-not $dir -and $ev.workspace_roots) { $dir = [string]@($ev.workspace_roots)[0] }
+    $dir = Resolve-Folder $dir
 
     $tool = ''
     switch -CaseSensitive ([string]$ev.hook_event_name) {
         'sessionStart' { $hook = 'SessionStart' }
         'beforeSubmitPrompt' { $hook = 'UserPromptSubmit' }
+        'stop' { $hook = 'Stop' }
         'sessionEnd' { $hook = 'SessionEnd' }
         'afterFileEdit' {
             $hook = 'PostToolUse'; $tool = 'Edit'
-            $fileDir = ''
-            try { $fileDir = [string][IO.Path]::GetDirectoryName([string]$ev.file_path) } catch {}
-            if ($fileDir -and (Test-Path -LiteralPath $fileDir -PathType Container)) { $dir = $fileDir }
+            $fileDir = Resolve-Folder (([string]$ev.file_path) -replace '[\\/][^\\/]*$', '')
+            if ($fileDir) { $dir = $fileDir }
         }
         default { exit 0 }
     }

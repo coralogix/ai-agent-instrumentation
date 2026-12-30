@@ -23,6 +23,8 @@ HOOK_VERSION="1.0.0"
 SERVICE_NAME="cursor-hook"
 SOURCE_TYPE="anysphere-cursor"
 AGENT_NAME="cursor"
+# The time and reason of the last failed send, never the key. Deleted by the next good send.
+LAST_ERROR_FILE="$HOME/.cursor/coralogix-hook-last-error.txt"
 
 printf '{}\n'
 
@@ -73,6 +75,7 @@ TOOL=""; DIR="$ROOT"
 case "$CURSOR_EVENT" in
   sessionStart)       HOOK="SessionStart" ;;
   beforeSubmitPrompt) HOOK="UserPromptSubmit" ;;
+  stop)               HOOK="Stop" ;;
   sessionEnd)         HOOK="SessionEnd" ;;
   afterFileEdit)
     HOOK="PostToolUse"; TOOL="Edit"
@@ -118,7 +121,8 @@ fi
 git_bounded() { # git args...; stdout of git; killed after 5s
   [ -n "$GIT_BIN" ] || return 1
   _o="$(mktemp "${TMPDIR:-/tmp}/cx-git.XXXXXX")" || return 1
-  "$GIT_BIN" "$@" </dev/null >"$_o" 2>/dev/null & _gp=$!
+  # explicit: ignore a bare repository that a cloned repository carries as plain files.
+  "$GIT_BIN" -c safe.bareRepository=explicit "$@" </dev/null >"$_o" 2>/dev/null & _gp=$!
   ( sleep 5; kill -TERM "$_gp" 2>/dev/null ) </dev/null >/dev/null 2>&1 & _gw=$!
   wait "$_gp" 2>/dev/null; _rc=$?
   kill -TERM "$_gw" 2>/dev/null; wait "$_gw" 2>/dev/null
@@ -128,6 +132,7 @@ git_bounded() { # git args...; stdout of git; killed after 5s
 
 parse_remote() { # $1=origin URL -> sets REPO_URL REPO_NAME, no user info
   REPO_URL=""; REPO_NAME=""
+  [ ${#1} -le 2048 ] || return 1
   case "$1" in
     "") return 1 ;;
     *://*)
@@ -160,6 +165,8 @@ parse_remote() { # $1=origin URL -> sets REPO_URL REPO_NAME, no user info
   esac
   # What is left of an unusual remote can still hold credentials.
   case "$REPO_URL" in *@*|*[[:space:]]*) REPO_URL=""; return 1 ;; esac
+  case "$_host" in \[*\]|\[*\]:*) _port="${_host##*\]}"; _port="${_port#:}" ;; *:*) _port="${_host#*:}" ;; *) _port="" ;; esac
+  case "$_port" in *[!0-9]*) REPO_URL=""; return 1 ;; esac
   while case "$_path" in /*) true ;; *) false ;; esac; do _path="${_path#/}"; done
   while case "$_path" in */) true ;; *) false ;; esac; do _path="${_path%/}"; done
   _path="${_path%.git}"
@@ -179,6 +186,11 @@ add_attr() { # $1=key $2=value, skipped when empty
   ATTRS="${ATTRS:+$ATTRS,}{\"key\":\"$1\",\"value\":{\"stringValue\":\"$(json_escape "$2")\"}}"
 }
 
+record_error() { # $1=reason
+  [ -d "$HOME/.cursor" ] || return 0
+  printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" 2>/dev/null >"$LAST_ERROR_FILE"
+}
+
 send_span() {
   for _var in $(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$_var"; done
 
@@ -194,6 +206,7 @@ send_span() {
     add_attr vcs_repository_url_full "$REPO_URL"
     add_attr vcs_repository_name "$REPO_NAME"
     _ref="$(git_bounded -C "$DIR" symbolic-ref --quiet HEAD)"
+    [ ${#_ref} -le 1024 ] || _ref=""
     case "$_ref" in refs/heads/?*) add_attr vcs_ref_head_name "${_ref#refs/heads/}" ;; esac
   fi
 
@@ -204,13 +217,21 @@ send_span() {
   _payload="{\"resourceSpans\":[{\"resource\":{\"attributes\":[$_rattrs]},\"scopeSpans\":[{\"scope\":{\"name\":\"$SERVICE_NAME\",\"version\":\"$HOOK_VERSION\"},\"spans\":[$_span]}]}]}"
 
   # curl reads the key from a file descriptor: every user can read a command line.
-  printf '%s' "$_payload" | curl -s -o /dev/null --max-time 5 \
+  _code="$(printf '%s' "$_payload" | curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
     -X POST "$EP/v1/traces" \
     -H 'Content-Type: application/json' \
     -K /dev/fd/3 \
     --data-binary @- 2>/dev/null 3<<CURL_CONFIG
 header = "Authorization: Bearer $(json_escape "$KEY")"
 CURL_CONFIG
+)"
+  _rc=$?
+  case "$_rc:$_code" in
+    0:2??) rm -f "$LAST_ERROR_FILE" ;;
+    0:*)   record_error "HTTP $_code" ;;
+    127:*) record_error "curl is not installed" ;;
+    *)     record_error "curl exit $_rc" ;;
+  esac
 }
 
 ( trap '' HUP; send_span ) </dev/null >/dev/null 2>&1 &
