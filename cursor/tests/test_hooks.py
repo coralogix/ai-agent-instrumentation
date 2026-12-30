@@ -37,8 +37,9 @@ EVENTS = {
 POWERSHELL = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]
 if WINDOWS:
     # dashboard: the wrapper that Cursor runs a team hook with. mdm: the same wrapper around the
-    # command of deploy-mdm.ps1. utf8: a Cursor that reads its payload file as UTF-8.
-    FORMS = ["dashboard", "dashboard-utf8", "mdm", "mdm-utf8", "stdin"]
+    # command of deploy-mdm.ps1. utf8: a Cursor that reads its payload file as UTF-8. direct, command
+    # and stdin: other ways to give a script its input, because the wrapper differs between versions.
+    FORMS = ["dashboard", "dashboard-utf8", "mdm", "mdm-utf8", "direct-utf8", "command", "stdin"]
 else:
     FORMS = [s for s in ("/bin/sh", "dash", "bash", "zsh", "busybox") if shutil.which(s)]
 
@@ -135,16 +136,19 @@ class HookTest(unittest.TestCase):
             command = [form, "sh", hook] if form == "busybox" else [form, hook]
         elif form == "stdin":
             command = POWERSHELL + ["-File", hook]
+        elif form == "command":
+            command = POWERSHELL + ["-Command", f"& {{ & '{hook}' }}"]
         else:
             source = os.path.join(self.dir, f"payload-{uuid.uuid4().hex}.json")
             with open(source, "wb") as f:
                 f.write(data)
             encoding = " -Encoding UTF8" if form.endswith("utf8") else ""
-            run = f"& '{hook}'" if form.startswith("dashboard") else f'{" ".join(POWERSHELL)} -File "{hook}"'
+            run = f"& '{hook}'" if form.startswith(("dashboard", "direct")) else f'{" ".join(POWERSHELL)} -File "{hook}"'
             command = POWERSHELL + [
                 "-Command",
                 "$OutputEncoding = [System.Text.Encoding]::UTF8; "
-                f"Get-Content -LiteralPath '{source}' -Raw{encoding} | & {{ $input | {run} }}",
+                f"Get-Content -LiteralPath '{source}' -Raw{encoding} | "
+                + (run if form.startswith("direct") else f"& {{ $input | {run} }}"),
             ]
             data = b""
         started = time.monotonic()
