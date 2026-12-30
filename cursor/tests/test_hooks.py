@@ -93,7 +93,8 @@ class HookTest(unittest.TestCase):
         cls.env = dict(os.environ, HOME=cls.home, USERPROFILE=cls.home, CURSOR_USER_EMAIL=EMAIL)
         cls.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
         for name in list(cls.env):
-            if name.startswith("CX_") or name == "CURSOR_PROJECT_DIR":
+            # PSModulePath: PowerShell 7 passes its own modules on, and 5.1 cannot load them.
+            if name.startswith("CX_") or name.upper() in ("CURSOR_PROJECT_DIR", "PSMODULEPATH"):
                 del cls.env[name]
         cls.hook = cls.fill("hook", cls.endpoint)
         cls.repo = cls.make_repo("répo with space", "https://github.com/acme/shop.git")
@@ -394,7 +395,7 @@ class InstallerTest(HookTest):
             "Where-Object { $_.IdentityReference -notmatch 'SYSTEM|Administrators' } | "
             "ForEach-Object { [string]$_.FileSystemRights } }"
         )
-        done = subprocess.run(POWERSHELL + ["-Command", script], capture_output=True, text=True, timeout=60)
+        done = subprocess.run(POWERSHELL + ["-Command", script], env=self.env, capture_output=True, text=True, timeout=60)
         self.assertEqual(set(done.stdout.splitlines()), {"ReadAndExecute, Synchronize"})
 
 
