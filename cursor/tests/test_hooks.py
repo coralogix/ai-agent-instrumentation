@@ -43,7 +43,8 @@ if WINDOWS:
     # dashboard: the wrapper that Cursor runs a team hook with. mdm: the same wrapper around the
     # command of deploy-mdm.ps1. utf8: a Cursor that reads its payload file as UTF-8. direct, command
     # and stdin: other ways to give a script its input, because the wrapper differs between versions.
-    FORMS = ["dashboard", "dashboard-utf8", "mdm", "mdm-utf8", "direct-utf8", "command", "stdin"]
+    # oem: the console code page of a US Windows, which the runners of GitHub do not use.
+    FORMS = ["dashboard", "dashboard-utf8", "mdm", "mdm-utf8", "mdm-oem-utf8", "direct-utf8", "command", "stdin"]
 else:
     FORMS = [s for s in ("/bin/sh", "dash", "bash", "zsh", "busybox") if shutil.which(s)]
 
@@ -150,7 +151,7 @@ class HookTest(unittest.TestCase):
             run = f"& '{hook}'" if form.startswith(("dashboard", "direct")) else f'{" ".join(POWERSHELL)} -File "{hook}"'
             command = POWERSHELL + [
                 "-Command",
-                "$OutputEncoding = [System.Text.Encoding]::UTF8; "
+                ("chcp 437 | Out-Null; " if "oem" in form else "") + "$OutputEncoding = [System.Text.Encoding]::UTF8; "
                 f"Get-Content -LiteralPath '{source}' -Raw{encoding} | "
                 + (run if form.startswith("direct") else f"& {{ $input | {run} }}"),
             ]

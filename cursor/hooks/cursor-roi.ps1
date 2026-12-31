@@ -117,7 +117,12 @@ function Get-Remote([string]$Url) {
 # Cursor can give '/c:/repo', and PowerShell 5.1 can read its UTF-8 input as ANSI.
 function Resolve-Folder([string]$Path) {
     if ($Path -match '^/[A-Za-z]:') { $Path = $Path.Substring(1) }
-    foreach ($p in @($Path, [Text.Encoding]::UTF8.GetString([Text.Encoding]::Default.GetBytes($Path)))) {
+    # The path can be UTF-8 that was read in the console code page, in the ANSI one, or in both.
+    $tries = @($Path)
+    foreach ($e in @([Console]::InputEncoding, [Text.Encoding]::Default)) {
+        $tries += foreach ($t in $tries) { [Text.Encoding]::UTF8.GetString($e.GetBytes($t)) }
+    }
+    foreach ($p in $tries) {
         if ($p -and (Test-Path -LiteralPath $p -PathType Container)) { return $p }
     }
     return ''
@@ -222,7 +227,9 @@ try {
         $stdin.CopyTo($buffer)
         $raw = [Text.Encoding]::UTF8.GetString($buffer.ToArray())
     }
-    if ($raw.Length -gt 0 -and $raw[0] -eq [char]0xFEFF) { $raw = $raw.Substring(1) }
+    # A byte-order mark can come first, as other characters when the console is not UTF-8.
+    $start = $raw.IndexOf('{')
+    if ($start -gt 0) { $raw = $raw.Substring($start) }
     $ev = $raw | ConvertFrom-Json
     if (-not $ev) { exit 0 }
 
