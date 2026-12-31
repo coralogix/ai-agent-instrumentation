@@ -34,6 +34,10 @@ EVENTS = {
     "stop": "Stop",
     "sessionEnd": "SessionEnd",
 }
+FIELDS = {"agent_name", "hook_event", "session_id", "user_email"}
+FIELDS |= {"vcs_repository_url_full", "vcs_repository_name", "vcs_ref_head_name"}
+RESOURCE_FIELDS = {"service.name", "cx.source.integration.type", "cx.integration.source.version"}
+RESOURCE_FIELDS |= {"cx.application.name", "cx.subsystem.name"}
 POWERSHELL = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]
 if WINDOWS:
     # dashboard: the wrapper that Cursor runs a team hook with. mdm: the same wrapper around the
@@ -55,6 +59,8 @@ class Receiver(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path.startswith("/slow"):
+            time.sleep(12)
         status = int(self.path.split("/")[1]) if self.path[1:4].isdigit() else 200
         if status == 200:
             Receiver.requests.append((dict(self.headers), body.decode("utf-8")))
@@ -62,9 +68,7 @@ class Receiver(http.server.BaseHTTPRequestHandler):
             span = resource["scopeSpans"][0]["spans"][0]
             attrs = {a["key"]: a["value"]["stringValue"] for a in span["attributes"]}
             attrs["_name"] = span["name"]
-            attrs["_app"] = {a["key"]: a["value"]["stringValue"] for a in resource["resource"]["attributes"]}[
-                "cx.application.name"
-            ]
+            attrs["_resource"] = {a["key"]: a["value"]["stringValue"] for a in resource["resource"]["attributes"]}
             Receiver.spans[attrs["session_id"]] = attrs
         self.send_response(status)
         self.send_header("Content-Length", "0")
@@ -184,6 +188,9 @@ class HookTest(unittest.TestCase):
                 self.assertEqual(span["vcs_repository_name"], "acme/shop")
                 self.assertEqual(span["vcs_ref_head_name"], "main")
                 self.assertEqual(span.get("tool_name"), "Edit" if event == "afterFileEdit" else None)
+                tool = {"tool_name", "tool_success"} if event == "afterFileEdit" else set()
+                self.assertEqual({k for k in span if k[0] != "_"}, FIELDS | tool)
+                self.assertEqual(set(span["_resource"]), RESOURCE_FIELDS)
 
     def test_only_the_documented_fields_leave(self):
         secret = 'SECRET "conversation_id": "evil"\n é \\" }'
@@ -284,9 +291,48 @@ class HookTest(unittest.TestCase):
             self.assertFalse(os.path.exists(file), "a good send must delete the file")
 
     def test_the_key_never_goes_to_a_cleartext_endpoint(self):
-        host = self.endpoint.replace("127.0.0.1", "127.0.0.1.nip.invalid")
-        for endpoint in (host, "http://user@127.0.0.1", "ftp://127.0.0.1"):
-            self.assertIsNone(self.fire(FORMS[0], "stop", self.repo, hook=self.fill("clear", endpoint), wait=2))
+        # Both reach the receiver when the hook does not refuse them.
+        for host in ("127.1", "user@127.0.0.1"):
+            hook = self.fill("clear", self.endpoint.replace("127.0.0.1", host))
+            self.assertIsNone(self.fire(FORMS[0], "stop", self.repo, hook=hook, wait=4), host)
+
+    def test_a_malformed_id_or_email_is_not_sent(self):
+        before = len(Receiver.requests)
+        for form in FORMS:
+            payload = {"hook_event_name": "stop", "workspace_roots": [self.repo]}
+            self.run_hook(form, dict(payload, conversation_id="not an id"))
+            env = dict(self.env, CURSOR_USER_EMAIL="not an email")
+            self.assertNotIn("user_email", self.fire(form, "stop", self.repo, env=env))
+        self.assertNotIn("not an id", json.dumps(Receiver.requests[before:]))
+
+    def test_a_slow_receiver_does_not_delay_the_agent(self):
+        home = os.path.join(self.dir, "home3")
+        os.makedirs(os.path.join(home, ".cursor"))
+        env = dict(self.env, HOME=home, USERPROFILE=home)
+        file = os.path.join(home, ".cursor", "coralogix-hook-last-error.txt")
+        hook = self.fill("slow", f"{self.endpoint}/slow")
+        took = self.run_hook(FORMS[0], {"conversation_id": "slow", "hook_event_name": "stop"}, hook, env)
+        self.assertLess(took, 4)
+        deadline = time.monotonic() + 9
+        while time.monotonic() < deadline and not os.path.exists(file):
+            time.sleep(0.1)
+        self.assertTrue(os.path.exists(file), "the send has no time limit")
+
+    @unittest.skipIf(WINDOWS, "the PowerShell hook starts no curl and no git config from the environment")
+    def test_the_environment_and_the_process_list(self):
+        tools = os.path.join(self.dir, "tools")
+        os.makedirs(tools)
+        args = os.path.join(self.dir, "curl-args")
+        with open(os.path.join(tools, "curl"), "w") as f:
+            f.write(f"#!/bin/sh\nprintf '%s\\n' \"$@\" >>'{args}'\nexec '{shutil.which('curl')}' \"$@\"\n")
+        os.chmod(os.path.join(tools, "curl"), 0o755)
+        env = dict(self.env, PATH=tools + os.pathsep + self.env["PATH"], http_proxy="http://127.0.0.1:1")
+        env.update(GIT_DIR=os.path.join(self.home, "none"), no_proxy="", NO_PROXY="")
+        span = self.fire(FORMS[0], "stop", self.repo, env=env)
+        self.assertIsNotNone(span, "the send went to the proxy")
+        self.assertEqual(span.get("vcs_repository_name"), "acme/shop")
+        self.assertIn("/v1/traces", read(args))
+        self.assertNotIn(KEY, read(args))
 
     @unittest.skipUnless(WINDOWS, "Windows paths")
     def test_windows_folder_forms(self):
@@ -345,7 +391,7 @@ class InstallerTest(HookTest):
         self.assertEqual(set(json.loads(read(self.config))["hooks"]), set(EVENTS))
         first = read(self.config), read(self.installed)
         span = self.fire("mdm" if WINDOWS else "/bin/sh", "stop", self.repo, hook=self.installed)
-        self.assertEqual(span["_app"], "équipe")
+        self.assertEqual(span["_resource"]["cx.application.name"], "équipe")
         self.assertEqual(Receiver.requests[-1][0]["Authorization"], f"Bearer {key}")
         done = self.install(key=key, application="équipe")
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -373,7 +419,7 @@ class InstallerTest(HookTest):
         entry = {"command": "./hooks/cursor-roi.sh"}
         self.write_config({"sessionStart": [entry] * 5})
         self.assertEqual(self.install().returncode, 1)
-        self.write_config({event: [{"command": "theirs"}, entry] for event in EVENTS})
+        self.write_config({event: [entry, {"command": "[ -x theirs ] && theirs"}] for event in EVENTS})
         self.assertEqual(self.install().returncode, 0)
 
     @unittest.skipIf(WINDOWS or os.getuid() != 0, "needs root")

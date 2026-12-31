@@ -14,7 +14,7 @@ A single script, `hooks/cursor-roi.sh` (macOS/Linux) or `hooks/cursor-roi.ps1` (
 | `stop` (a turn ends) | `agent_hook.Stop` | the project root |
 | `sessionEnd` | `agent_hook.SessionEnd` | the project root |
 
-The script needs only `git`, `curl` and the standard `sh` tools (built-in PowerShell 5.1 on Windows). It prints `{}`, exits 0, and runs git and the POST in the background, so the agent does not wait for the network. Without git, outside a repository, or when the remote is not called `origin`, the span is sent without the repository fields.
+The script needs only `git`, `curl` and the standard `sh` tools (built-in PowerShell 5.1 on Windows). It prints `{}`, exits 0, and runs git and the POST in the background, so the agent does not wait for the network. The span is sent without the repository fields when git is missing or refuses the folder (for example, another user owns it), outside a repository, and when there is no remote called `origin` or it is a local path.
 
 ### What is sent
 
@@ -32,7 +32,8 @@ It never sends prompt text, code, or the paths of your files. Things to know bef
 
 - Each prompt and each edit is one record with a time and an email. Tell your developers, and follow your company's rules for employee data.
 - It covers every repository that a developer opens in Cursor on that machine, private ones included.
-- The path of the origin URL is sent as it is. Do not keep a token in it.
+- The path of the origin URL is sent as it is, after any `insteadOf` rule in the git configuration. Do not keep a token in it.
+- The Cursor CLI's interactive chat runs `beforeSubmitPrompt` and `stop` hooks only when the user or the project also has a hook for that event (seen in version 2026.12.29). Without one, a CLI chat sends `sessionStart`, `afterFileEdit` and `sessionEnd`, which still link it to its branch. The desktop app does not have this limit.
 
 You need your Coralogix OTLP endpoint (for example `https://ingress.eu2.coralogix.com:443`, see the [region table](#otlp-ingress-by-region)) and a Send-Your-Data API key. Use one delivery path per machine, the dashboard or MDM. Both together send duplicate spans.
 
@@ -81,7 +82,7 @@ sudo ./deploy-mdm.sh --endpoint https://ingress.<region>.coralogix.com:443 --api
 # or: sudo CX_ENDPOINT=... CX_API_KEY=... ./deploy-mdm.sh
 ```
 
-In Jamf, upload `deploy-mdm.sh` as a script and set parameter 4 to `--endpoint=https://ingress.<region>.coralogix.com:443` and parameter 5 to `--api-key=<key>`. `deploy-mdm.sh` does not edit an existing `hooks.json` that it did not write, because merging JSON safely needs jq or Python. In that case it still installs the hook, prints the five entries to add (`{ "command": "./hooks/cursor-roi.sh" }` under `sessionStart`, `beforeSubmitPrompt`, `afterFileEdit`, `stop` and `sessionEnd`, as in [`hooks/hooks.example.json`](hooks/hooks.example.json)), and exits 1. Once the entries are in place, re-runs succeed.
+In Jamf, upload `deploy-mdm.sh` as a script and set parameter 4 to `--endpoint=https://ingress.<region>.coralogix.com:443` and parameter 5 to `--api-key=<key>`. `deploy-mdm.sh` does not edit an existing `hooks.json` that it did not write, because merging JSON safely needs jq or Python. In that case it still installs the hook, prints the five entries to add (`{ "command": "./hooks/cursor-roi.sh" }` first in the list under `sessionStart`, `beforeSubmitPrompt`, `afterFileEdit`, `stop` and `sessionEnd`, as in [`hooks/hooks.example.json`](hooks/hooks.example.json)), and exits 1. Once the entries are in place, re-runs succeed.
 
 Windows (Intune, SCCM, or any tool that runs PowerShell as SYSTEM):
 

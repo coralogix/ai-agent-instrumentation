@@ -121,12 +121,14 @@ fi
 git_bounded() { # git args...; stdout of git; killed after 5s
   [ -n "$GIT_BIN" ] || return 1
   _o="$(mktemp "${TMPDIR:-/tmp}/cx-git.XXXXXX")" || return 1
+  # The file has no name while it holds the URL, so a killed hook leaves nothing behind.
+  exec 4>"$_o"; exec 5<"$_o"; rm -f "$_o"
   # explicit: ignore a bare repository that a cloned repository carries as plain files.
-  "$GIT_BIN" -c safe.bareRepository=explicit "$@" </dev/null >"$_o" 2>/dev/null & _gp=$!
-  ( sleep 5; kill -TERM "$_gp" 2>/dev/null ) </dev/null >/dev/null 2>&1 & _gw=$!
+  "$GIT_BIN" -c safe.bareRepository=explicit "$@" </dev/null >&4 2>/dev/null 4>&- 5<&- & _gp=$!
+  ( sleep 5; kill -TERM "$_gp" 2>/dev/null ) </dev/null >/dev/null 2>&1 4>&- 5<&- & _gw=$!
   wait "$_gp" 2>/dev/null; _rc=$?
   kill -TERM "$_gw" 2>/dev/null; wait "$_gw" 2>/dev/null
-  cat "$_o"; rm -f "$_o"
+  cat <&5; exec 4>&- 5<&-
   return "$_rc"
 }
 
@@ -216,11 +218,13 @@ send_span() {
   _span="{\"traceId\":\"$TRACE_ID\",\"spanId\":\"$SPAN_ID\",\"name\":\"agent_hook.$HOOK\",\"kind\":1,\"startTimeUnixNano\":\"$TIME_NS\",\"endTimeUnixNano\":\"$TIME_NS\",\"attributes\":[$ATTRS]}"
   _payload="{\"resourceSpans\":[{\"resource\":{\"attributes\":[$_rattrs]},\"scopeSpans\":[{\"scope\":{\"name\":\"$SERVICE_NAME\",\"version\":\"$HOOK_VERSION\"},\"spans\":[$_span]}]}]}"
 
+  # A proxy would get the key in cleartext, and could not reach a local collector.
+  case "$EP" in http://*) set -- --noproxy '*' ;; *) set -- ;; esac
   # curl reads the key from a file descriptor: every user can read a command line.
   _code="$(printf '%s' "$_payload" | curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
     -X POST "$EP/v1/traces" \
     -H 'Content-Type: application/json' \
-    -K /dev/fd/3 \
+    -K /dev/fd/3 "$@" \
     --data-binary @- 2>/dev/null 3<<CURL_CONFIG
 header = "Authorization: Bearer $(json_escape "$KEY")"
 CURL_CONFIG
