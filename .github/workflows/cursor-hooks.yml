@@ -1,0 +1,41 @@
+name: Cursor hooks
+
+on:
+  pull_request:
+    paths: ["cursor/**", ".github/workflows/cursor-hooks.yml"]
+  push:
+    branches: [master]
+    paths: ["cursor/**", ".github/workflows/cursor-hooks.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: shellcheck
+        if: runner.os == 'Linux'
+        run: shellcheck -s sh cursor/hooks/cursor-roi.sh cursor/deploy-mdm.sh
+      - name: Test
+        run: python cursor/tests/test_hooks.py
+        if: runner.os == 'Windows'
+      - name: Test
+        run: python3 cursor/tests/test_hooks.py
+        if: runner.os != 'Windows'
+      - name: Test as root
+        run: sudo python3 cursor/tests/test_hooks.py
+        if: runner.os != 'Windows'
+      - name: Test on Alpine (busybox)
+        if: runner.os == 'Linux'
+        run: >
+          docker run --rm -v "$PWD:/src:ro" alpine:3
+          sh -c 'apk add -q python3 git curl && python3 /src/cursor/tests/test_hooks.py'
